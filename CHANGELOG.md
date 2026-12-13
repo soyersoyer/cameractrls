@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Anker PowerConf C200 extension (FoV, Horizontal flip, Anti-flicker, Optimize Brightness, Microphone pickup pattern)
+
 ## [0.6.10] - 2025-12-11
 
 ### Fixed

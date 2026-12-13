@@ -2098,6 +2098,171 @@ class AnkerWorkCtrls:
     def get_ctrls(self):
         return self.ctrls
 
+# Anker PowerConf C200 (291a:3369) uses the same extension unit GUID as the C310,
+# but every control register is GET_LEN bytes long (60 on firmware V7.5) and each
+# setting is one byte inside a register. The map below comes from USB captures of
+# the AnkerWork Windows app and was checked on the camera under Linux.
+ANKERWORK_C200_DEV_MATCH = [
+    '291a:3369',
+]
+
+# FoV: selector 0x10, byte 2 = angle in degrees.
+# Microphone pickup pattern: selector 0x10, byte 5 = 0x5a (90°) or 0x00 (360°).
+# AnkerWork also sets byte 1 to 0x01; the camera reads it back as 0x00 and does not need it.
+ANKERWORK_C200_FOV_SELECTOR = 0x10
+ANKERWORK_C200_FOV_BYTE = 2
+ANKERWORK_C200_MIC_PICKUP_BYTE = 5
+# Horizontal flip: selector 0x11, byte 0 = 0x00 (off) or 0x01 (on).
+# Anti-flicker: selector 0x12, byte 0 = 0x00 (off), 0x32 (50 Hz) or 0x3c (60 Hz).
+# The camera ignores writes to these two while it is not streaming; the value it takes is kept.
+ANKERWORK_C200_HOR_FLIP_SELECTOR = 0x11
+ANKERWORK_C200_ANTI_FLICKER_SELECTOR = 0x12
+# Optimize Brightness: selector 0x13, byte 0 = 0x00 (off) or 0x01 (on). Writes work at any
+# time, but GET_CUR always returns 0x01, so the control is write-only (buttons).
+ANKERWORK_C200_OPTIMIZE_BRIGHTNESS_SELECTOR = 0x13
+
+class AnkerWorkC200Ctrl(BaseCtrl):
+    def __init__(self, text_id, name, type, tooltip, selector, byte, menu):
+        super().__init__(text_id, name, type, tooltip=tooltip, menu=menu)
+        self.selector = selector
+        self.byte = byte
+
+class AnkerWorkC200Ctrls:
+    def __init__(self, device, fd):
+        self.device = device
+        self.fd = fd
+        self.unit_id = find_unit_id_in_sysfs(device, ANKERWORK_GUID)
+        self.usb_ids = find_usb_ids_in_sysfs(device)
+        self.get_device_controls()
+
+    def supported(self):
+        return self.unit_id != 0 and self.usb_ids in ANKERWORK_C200_DEV_MATCH
+
+    def _buf(self, selector):
+        length = get_length_xu_control(self.fd, self.unit_id, selector).value
+        if length == 0:
+            return None
+        return to_buf(bytes(length))
+
+    def _read(self, selector):
+        buf = self._buf(selector)
+        if buf is not None:
+            query_xu_control(self.fd, self.unit_id, selector, UVC_GET_CUR, buf)
+        return buf
+
+    def get_device_controls(self):
+        if not self.supported():
+            self.ctrls = []
+            return
+
+        ctrls = [
+            AnkerWorkC200Ctrl(
+                'ankerwork_fov',
+                'Field of View',
+                'menu',
+                'Angle selection for the camera\'s field of view',
+                ANKERWORK_C200_FOV_SELECTOR,
+                ANKERWORK_C200_FOV_BYTE,
+                [
+                    BaseCtrlMenu('65', '65°', 65),
+                    BaseCtrlMenu('78', '78°', 78),
+                    BaseCtrlMenu('95', '95°', 95),
+                ],
+            ),
+            AnkerWorkC200Ctrl(
+                'ankerwork_hor_flip',
+                'Flip Horizontal',
+                'menu',
+                'Flip the camera view horizontally. The camera takes it only while streaming and keeps it.',
+                ANKERWORK_C200_HOR_FLIP_SELECTOR,
+                0,
+                [
+                    BaseCtrlMenu('off', 'Off', 0x00),
+                    BaseCtrlMenu('on', 'On', 0x01),
+                ],
+            ),
+            AnkerWorkC200Ctrl(
+                'ankerwork_anti_flicker',
+                'Anti-Flicker',
+                'menu',
+                'Avoid flicker from lights on 50 Hz or 60 Hz mains. The camera takes it only while streaming.',
+                ANKERWORK_C200_ANTI_FLICKER_SELECTOR,
+                0,
+                [
+                    BaseCtrlMenu('off', 'Off', 0x00),
+                    BaseCtrlMenu('50', '50 Hz', 0x32),
+                    BaseCtrlMenu('60', '60 Hz', 0x3c),
+                ],
+            ),
+            AnkerWorkC200Ctrl(
+                'ankerwork_optimize_brightness',
+                'Optimize Brightness',
+                'button',
+                'Turn the camera\'s Optimize Brightness on or off. The camera does not report the current state.',
+                ANKERWORK_C200_OPTIMIZE_BRIGHTNESS_SELECTOR,
+                0,
+                [
+                    BaseCtrlMenu('off', 'Off', 0x00),
+                    BaseCtrlMenu('on', 'On', 0x01),
+                ],
+            ),
+            AnkerWorkC200Ctrl(
+                'ankerwork_mic_pickup',
+                'Microphone Pickup Pattern',
+                'menu',
+                'Set which microphone pickup pattern to use, either 360° or 90°',
+                ANKERWORK_C200_FOV_SELECTOR,
+                ANKERWORK_C200_MIC_PICKUP_BYTE,
+                [
+                    BaseCtrlMenu('90', '90°', 0x5a),
+                    BaseCtrlMenu('360', '360°', 0x00),
+                ],
+            ),
+        ]
+
+        self.ctrls = []
+        for c in ctrls:
+            buf = self._buf(c.selector) if c.type == 'button' else self._read(c.selector)
+            if buf is None or c.byte >= len(buf) - 1:
+                continue
+            if c.type == 'menu':
+                menu = find_by_value(c.menu, buf.raw[c.byte])
+                c.value = menu.text_id if menu else None
+            self.ctrls.append(c)
+
+    def setup_ctrls(self, params, errs):
+        if not self.supported():
+            return
+
+        for k, v in params.items():
+            ctrl = find_by_text_id(self.ctrls, k)
+            if ctrl is None:
+                continue
+            menu = find_by_text_id(ctrl.menu, v)
+            if menu is None:
+                collect_warning(f'AnkerWorkC200Ctrls: can\'t find {v} in {[c.text_id for c in ctrl.menu]}', errs)
+                continue
+
+            # write-only registers are sent whole, as AnkerWork does; the others are read-modify-write
+            buf = self._buf(ctrl.selector) if ctrl.type == 'button' else self._read(ctrl.selector)
+            if buf is None:
+                collect_warning(f'AnkerWorkC200Ctrls: can\'t read {k}', errs)
+                continue
+            buf[ctrl.byte] = bytes([menu.value])
+            query_xu_control(self.fd, self.unit_id, ctrl.selector, UVC_SET_CUR, buf)
+            if ctrl.type == 'button':
+                continue
+
+            buf = self._read(ctrl.selector)
+            if buf is None or buf.raw[ctrl.byte] != menu.value:
+                collect_warning(f'AnkerWorkC200Ctrls: failed to set {k} to {v}', errs)
+                continue
+
+            ctrl.value = menu.text_id
+
+    def get_ctrls(self):
+        return self.ctrls
+
 class V4L2Ctrl(BaseCtrl):
     def __init__(self, v4l2_id, text_id, name, type, value, default = None, min = None, max = None, step = None, menu = None):
         super().__init__(text_id, name, type, value, default, min, max, step, menu=menu)
@@ -3129,6 +3294,7 @@ class CameraCtrls:
             LogitechCtrls(device, fd),
             DellUltraSharpCtrls(device, fd),
             AnkerWorkCtrls(device, fd),
+            AnkerWorkC200Ctrls(device, fd),
             SystemdSaver(self),
             ColorPreset(self),
             ConfigPreset(self),
@@ -3268,6 +3434,7 @@ class CameraCtrls:
                         'kiyo_pro_hdr',
                         'dell_ultrasharp_hdr',
                         'ankerwork_hdr',
+                        'ankerwork_optimize_brightness',
                         'ankerwork_face_compensation_enable',
                         'ankerwork_face_compensation_value',
                     ])
@@ -3299,7 +3466,8 @@ class CameraCtrls:
                 CtrlCategory('Effects', pop_list_by_ids(ctrls, [V4L2_CID_COLORFX, V4L2_CID_COLORFX_CBCR, V4L2_CID_COLORFX_RGB])),
             ]),
             CtrlPage('Advanced', [
-                CtrlCategory('Power Line', pop_list_by_ids(ctrls, [V4L2_CID_POWER_LINE_FREQUENCY])),
+                CtrlCategory('Power Line', pop_list_by_ids(ctrls, [V4L2_CID_POWER_LINE_FREQUENCY]) +
+                    pop_list_by_text_ids(ctrls, ['ankerwork_anti_flicker'])),
                 CtrlCategory('Privacy', pop_list_by_ids(ctrls, [V4L2_CID_PRIVACY])),
                 CtrlCategory('Rotate/Flip', pop_list_by_ids(ctrls, [V4L2_CID_ROTATE, V4L2_CID_HFLIP, V4L2_CID_VFLIP])),
                 CtrlCategory('Image Source Control', pop_list_by_base_id(ctrls, V4L2_CID_IMAGE_SOURCE_CLASS_BASE)),
