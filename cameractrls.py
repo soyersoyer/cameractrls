@@ -2106,7 +2106,9 @@ ANKERWORK_C200_DEV_MATCH = [
     '291a:3369',
 ]
 
-# FoV: selector 0x10, byte 2 = angle in degrees.
+# FoV: selector 0x10, byte 2 = angle in degrees. It acts as a zoom preset (95° = zoom 100, 78° = 175,
+# 65° = 295). Set while idle, it reads back and moves the zoom, but the next stream starts with the
+# field of view set while streaming before; so set it while streaming, like the flip.
 # Microphone pickup pattern: selector 0x10, byte 5 = 0x5a (90°) or 0x00 (360°).
 # AnkerWork also sets byte 1 to 0x01; the camera reads it back as 0x00 and does not need it.
 ANKERWORK_C200_FOV_SELECTOR = 0x10
@@ -2160,7 +2162,7 @@ class AnkerWorkC200Ctrls:
                 'ankerwork_fov',
                 'Field of View',
                 'menu',
-                'Angle selection for the camera\'s field of view',
+                'Angle selection for the camera\'s field of view. The camera keeps it only when set while streaming.',
                 ANKERWORK_C200_FOV_SELECTOR,
                 ANKERWORK_C200_FOV_BYTE,
                 [
