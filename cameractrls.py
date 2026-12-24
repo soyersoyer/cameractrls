@@ -1323,14 +1323,18 @@ KIYO_PRO_ULTRA_ISO_3200 = b'\xc0\x09\x01\x06\x00\x00\x00\x00'
 KIYO_PRO_ULTRA_ISO_6400 = b'\xc0\x09\x01\x07\x00\x00\x00\x00'
 
 
-KIYO_PRO_ULTRA_AF_MODE_STANDARD = b'\xc0\x0a\x01\x00\x00\x00\x00\x00'
-KIYO_PRO_ULTRA_AF_MODE_FACE =     b'\xc0\x0a\x01\x01\x00\x00\x00\x00'
+# AF mode and AF lighting share one command: c00a01 <mode> 000000 <lighting>
+KIYO_PRO_ULTRA_AF_MODE_STANDARD = 0x00
+KIYO_PRO_ULTRA_AF_MODE_FACE =     0x01
+
+KIYO_PRO_ULTRA_AF_LIGHTING_STANDARD = 0x00
+KIYO_PRO_ULTRA_AF_LIGHTING_STYLIZED = 0x01
+
+def kiyo_pro_ultra_af_value(mode, lighting):
+    return bytes([0xc0, 0x0a, 0x01, mode, 0x00, 0x00, 0x00, lighting])
 
 KIYO_PRO_ULTRA_AF_TRACKING_PASSIVE =    b'\xff\x06\x01\x00\x00\x00\x00\x00'
 KIYO_PRO_ULTRA_AF_TRACKING_RESPONSIVE = b'\xff\x06\x00\x00\x00\x00\x00\x00'
-
-KIYO_PRO_ULTRA_AF_LIGHTING_STANDARD = b'\xc0\x0a\x01\x00\x00\x00\x00\x00'
-KIYO_PRO_ULTRA_AF_LIGHTING_STYLIZED = b'\xc0\x0a\x01\x00\x00\x00\x00\x01'
 
 KIYO_PRO_ULTRA_MIRROR_OFF = b'\xc0\x0e\x03\x00\x00\x00\x00\x00'
 KIYO_PRO_ULTRA_MIRROR_ON =  b'\xc0\x0e\x03\x01\x00\x00\x00\x00'
@@ -1338,13 +1342,46 @@ KIYO_PRO_ULTRA_MIRROR_ON =  b'\xc0\x0e\x03\x01\x00\x00\x00\x00'
 KIYO_PRO_ULTRA_LENS_DIST_COMP_OFF = b'\xff\x01\x00\x03\x00\x00\x00\x00'
 KIYO_PRO_ULTRA_LENS_DIST_COMP_ON =  b'\xff\x01\x01\x03\x00\x00\x00\x00'
 
+# Synapse sends the HDR mode after HDR on
+KIYO_PRO_ULTRA_HDR_OFF = b'\xff\x02\x00\x00\x00\x00\x00\x00'
+KIYO_PRO_ULTRA_HDR_ON =  b'\xff\x02\x01\x00\x00\x00\x00\x00'
+
+KIYO_PRO_ULTRA_HDR_DARK =   b'\xff\x07\x00\x00\x00\x00\x00\x00'
+KIYO_PRO_ULTRA_HDR_BRIGHT = b'\xff\x07\x01\x00\x00\x00\x00\x00'
+
+# manual quality: c00e09 00.. then c00e0b <10..90>
+KIYO_PRO_ULTRA_MJPEG_AUTO_PERFORMANCE = b'\xc0\x0e\x09\x01\x00\x00\x05\x00'
+KIYO_PRO_ULTRA_MJPEG_AUTO_QUALITY =     b'\xc0\x0e\x09\x01\x00\x00\x07\x00'
+KIYO_PRO_ULTRA_MJPEG_MANUAL =           b'\xc0\x0e\x09\x00\x00\x00\x00\x00'
+
+def kiyo_pro_ultra_mjpeg_quality_value(v):
+    assert(v >= 10 and v <= 90)
+    return bytes([0xc0, 0x0e, 0x0b, v, 0x00, 0x00, 0x00, 0x00])
+
+# c00801 <on> <position>
+KIYO_PRO_ULTRA_WATERMARK_OFF = b'\xc0\x08\x01\x00\x00\x00\x00\x00'
+KIYO_PRO_ULTRA_WATERMARK_POSITIONS = [
+    ('bottom_right', 'Bottom right', 0x00),
+    ('top_left', 'Top left', 0x01),
+    ('top_right', 'Top right', 0x02),
+    ('bottom_left', 'Bottom left', 0x03),
+    ('top_center', 'Top center', 0x04),
+    ('bottom_center', 'Bottom center', 0x05),
+]
+
+def kiyo_pro_ultra_watermark_value(pos):
+    return bytes([0xc0, 0x08, 0x01, 0x01, pos, 0x00, 0x00, 0x00])
+
 KIYO_PRO_ULTRA_SAVE = b'\xc0\x03\xa8\x00\x00\x00\x00\x00'
+
+KIYO_PRO_ULTRA_RESTART_NOTE = ' (applied at stream restart)'
 
 class KiyoProUltraCtrls:
     KIYO_PRO_ULTRA_USB_ID = '1532:0e08'
-    def __init__(self, device, fd):
+    def __init__(self, device, fd, v4l_ctrls=None):
         self.device = device
         self.fd = fd
+        self.v4l_ctrls = v4l_ctrls
         self.unit_id = find_unit_id_in_sysfs(device, UVC_EU1_GUID)
         self.usb_ids = find_usb_ids_in_sysfs(device)
         self.get_device_controls()
@@ -1425,7 +1462,7 @@ class KiyoProUltraCtrls:
                 'integer',
                 'Kiyo Pro Ultra Auto Exposure Compensation',
                 buf_fun=kiyo_pro_ultra_exp_comp_value,
-                value=0, default=0, min=-30, max=30, step=2,
+                value=0, default=0, min=-30, max=30, step=1,
                 format_value=lambda s,v: f'{v/10:+.1f}',
                 scale_class='dark-to-light',
             ),
@@ -1457,6 +1494,26 @@ class KiyoProUltraCtrls:
                 ]
             ),
             KiyoCtrl(
+                'kiyo_pro_ultra_hdr',
+                'HDR',
+                'menu',
+                'Kiyo Pro Ultra High Dynamic Range, limits the fps to 30' + KIYO_PRO_ULTRA_RESTART_NOTE,
+                [
+                    KiyoMenu('off', 'Off', KIYO_PRO_ULTRA_HDR_OFF),
+                    KiyoMenu('on', 'On', KIYO_PRO_ULTRA_HDR_ON),
+                ]
+            ),
+            KiyoCtrl(
+                'kiyo_pro_ultra_hdr_mode',
+                'HDR Mode',
+                'menu',
+                'Kiyo Pro Ultra High Dynamic Range mode' + KIYO_PRO_ULTRA_RESTART_NOTE,
+                [
+                    KiyoMenu('bright', 'Bright', KIYO_PRO_ULTRA_HDR_BRIGHT),
+                    KiyoMenu('dark', 'Dark', KIYO_PRO_ULTRA_HDR_DARK),
+                ]
+            ),
+            KiyoCtrl(
                 'kiyo_pro_ultra_mirror',
                 'Mirror Image',
                 'menu',
@@ -1470,11 +1527,38 @@ class KiyoProUltraCtrls:
                 'kiyo_pro_ultra_lens_dist_comp',
                 'Lens Distortion Compensation',
                 'menu',
-                'Lens Distortion Compensation',
+                'Lens Distortion Compensation' + KIYO_PRO_ULTRA_RESTART_NOTE,
                 [
                     KiyoMenu('off', 'Off', KIYO_PRO_ULTRA_LENS_DIST_COMP_OFF),
                     KiyoMenu('on', 'On', KIYO_PRO_ULTRA_LENS_DIST_COMP_ON),
                 ]
+            ),
+            KiyoCtrl(
+                'kiyo_pro_ultra_mjpeg_quality',
+                'MJPEG Quality',
+                'menu',
+                'Kiyo Pro Ultra MJPEG Quality' + KIYO_PRO_ULTRA_RESTART_NOTE,
+                [
+                    KiyoMenu('performance', 'Performance', KIYO_PRO_ULTRA_MJPEG_AUTO_PERFORMANCE),
+                    KiyoMenu('quality', 'Quality', KIYO_PRO_ULTRA_MJPEG_AUTO_QUALITY),
+                    KiyoMenu('manual', 'Manual', KIYO_PRO_ULTRA_MJPEG_MANUAL),
+                ]
+            ),
+            KiyoIntCtrl(
+                'kiyo_pro_ultra_mjpeg_quality_level',
+                'MJPEG Quality Level',
+                'integer',
+                'Kiyo Pro Ultra manual MJPEG Quality' + KIYO_PRO_ULTRA_RESTART_NOTE,
+                buf_fun=kiyo_pro_ultra_mjpeg_quality_value,
+                value=80, default=80, min=10, max=90, step=1,
+            ),
+            KiyoCtrl(
+                'kiyo_pro_ultra_watermark',
+                'Watermark',
+                'menu',
+                'Kiyo Pro Ultra Watermark (1080p and up)' + KIYO_PRO_ULTRA_RESTART_NOTE,
+                [KiyoMenu('off', 'Off', KIYO_PRO_ULTRA_WATERMARK_OFF)] +
+                [KiyoMenu(t, n, kiyo_pro_ultra_watermark_value(p)) for t, n, p in KIYO_PRO_ULTRA_WATERMARK_POSITIONS],
             ),
             KiyoCtrl(
                 'kiyo_pro_ultra_save',
@@ -1487,30 +1571,73 @@ class KiyoProUltraCtrls:
             ),
         ]
 
-    def setup_ctrls(self, params, errs=[]):
+    def send(self, buf):
+        query_xu_control(self.fd, self.unit_id, EU1_SET_ISP, UVC_SET_CUR, to_buf(buf))
+
+    def value_of(self, text_id, menu_value=None):
+        ctrl = find_by_text_id(self.ctrls, text_id)
+        if menu_value is None:
+            return ctrl.value
+        menu = find_by_text_id(ctrl.menu, ctrl.value)
+        return menu.value if menu else menu_value
+
+    def setup_ctrls(self, params, errs):
         if not self.supported():
             return
 
         for k, v in params.items():
             ctrl = find_by_text_id(self.ctrls, k)
-            if ctrl == None:
+            if ctrl is None:
                 continue
             if ctrl.type == 'integer':
+                if not ctrl.min <= int(v) <= ctrl.max:
+                    collect_warning(f'KiyoProUltraCtrls: {k} must be between {ctrl.min} and {ctrl.max}', errs)
+                    continue
                 ctrl.value = int(v)
-                query_xu_control(self.fd, self.unit_id, EU1_SET_ISP, UVC_SET_CUR, to_buf(ctrl.buf_fun(ctrl.value)))
+                if k != 'kiyo_pro_ultra_mjpeg_quality_level':
+                    self.send(ctrl.buf_fun(ctrl.value))
+                elif self.value_of('kiyo_pro_ultra_mjpeg_quality') == 'manual':
+                    self.send(KIYO_PRO_ULTRA_MJPEG_MANUAL)
+                    self.send(ctrl.buf_fun(ctrl.value))
             elif ctrl.type == 'menu' or ctrl.type == 'button':
                 menu = find_by_text_id(ctrl.menu, v)
-                if menu == None:
+                if menu is None:
                     collect_warning(f'KiyoProUltraCtrls: can\'t find {v} in {[c.text_id for c in ctrl.menu]}', errs)
                     continue
-                ctrl.value = menu.text_id
+                if ctrl.type == 'menu':
+                    ctrl.value = menu.text_id
 
-                if menu._before:
-                    query_xu_control(self.fd, self.unit_id, EU1_SET_ISP, UVC_SET_CUR, to_buf(menu._before))
-
-                query_xu_control(self.fd, self.unit_id, EU1_SET_ISP, UVC_SET_CUR, to_buf(menu.value))
+                if k in ['kiyo_pro_ultra_af_mode', 'kiyo_pro_ultra_af_lighting']:
+                    self.send(kiyo_pro_ultra_af_value(
+                        self.value_of('kiyo_pro_ultra_af_mode', KIYO_PRO_ULTRA_AF_MODE_STANDARD),
+                        self.value_of('kiyo_pro_ultra_af_lighting', KIYO_PRO_ULTRA_AF_LIGHTING_STANDARD)))
+                # the HDR mode and the manual MJPEG quality are kept until they are used
+                elif k in ['kiyo_pro_ultra_hdr', 'kiyo_pro_ultra_hdr_mode']:
+                    if self.value_of('kiyo_pro_ultra_hdr') == 'on':
+                        self.send(KIYO_PRO_ULTRA_HDR_ON)
+                        self.send(self.value_of('kiyo_pro_ultra_hdr_mode', KIYO_PRO_ULTRA_HDR_DARK))
+                    elif k == 'kiyo_pro_ultra_hdr':
+                        self.send(KIYO_PRO_ULTRA_HDR_OFF)
+                elif k == 'kiyo_pro_ultra_mjpeg_quality' and v == 'manual':
+                    self.setup_ctrls({'kiyo_pro_ultra_mjpeg_quality_level': self.value_of('kiyo_pro_ultra_mjpeg_quality_level')}, errs)
+                else:
+                    if menu._before:
+                        self.send(menu._before)
+                    self.send(menu.value)
 
     def get_ctrls(self):
+        # the exposure controls follow auto_exposure, like Synapse
+        ae = self.v4l_ctrls.find_by_v4l2_id(V4L2_CID_EXPOSURE_AUTO) if self.v4l_ctrls else None
+        ae = ae.value if ae else None
+        for c in self.ctrls:
+            if c.text_id in ['kiyo_pro_ultra_iso', 'kiyo_pro_ultra_exp_shutter']:
+                c.inactive = ae not in [None, 'manual_mode']
+            elif c.text_id in ['kiyo_pro_ultra_exp_metering', 'kiyo_pro_ultra_exp_comp']:
+                c.inactive = ae not in [None, 'aperture_priority_mode']
+            elif c.text_id == 'kiyo_pro_ultra_hdr_mode':
+                c.inactive = self.value_of('kiyo_pro_ultra_hdr') != 'on'
+            elif c.text_id == 'kiyo_pro_ultra_mjpeg_quality_level':
+                c.inactive = self.value_of('kiyo_pro_ultra_mjpeg_quality') != 'manual'
         return self.ctrls
 
 # Logitech peripheral GUID ffe52d21-8030-4e2c-82d9-f587d00540bd
@@ -3378,7 +3505,7 @@ class CameraCtrls:
             self.v4l_ctrls,
             self.fmt_ctrls,
             KiyoProCtrls(device, fd),
-            KiyoProUltraCtrls(device, fd),
+            KiyoProUltraCtrls(device, fd, self.v4l_ctrls),
             LogitechCtrls(device, fd),
             DellUltraSharpCtrls(device, fd),
             AnkerWorkCtrls(device, fd),
@@ -3524,6 +3651,7 @@ class CameraCtrls:
                     ]) +
                     pop_list_by_text_ids(ctrls, [
                         'kiyo_pro_hdr',
+                        'kiyo_pro_ultra_hdr',
                         'dell_ultrasharp_hdr',
                         'ankerwork_hdr',
                         'ankerwork_face_compensation_enable',
@@ -3563,14 +3691,17 @@ class CameraCtrls:
                     pop_list_by_ids(ctrls, [V4L2_CID_ROTATE, V4L2_CID_HFLIP, V4L2_CID_VFLIP]) +
                     pop_list_by_text_ids(ctrls, ['kiyo_pro_ultra_mirror'])
                 ),
-                CtrlCategory('Processing', pop_list_by_text_ids(ctrls, ['kiyo_pro_ultra_nr_', 'kiyo_pro_ultra_lens_dist_comp'])),
+                CtrlCategory('Processing', pop_list_by_text_ids(ctrls, ['kiyo_pro_ultra_nr_', 'kiyo_pro_ultra_lens_dist_comp', 'kiyo_pro_ultra_watermark'])),
                 CtrlCategory('Image Source Control', pop_list_by_base_id(ctrls, V4L2_CID_IMAGE_SOURCE_CLASS_BASE)),
                 CtrlCategory('Image Process Control', pop_list_by_base_id(ctrls, V4L2_CID_IMAGE_PROC_CLASS_BASE)),
                 CtrlCategory('Cameractrlsd', pop_list_by_text_ids(ctrls, ['systemd_cameractrlsd', 'desktop_portal_cameractrlsd'])),
             ]),
             CtrlPage('Compression', [
                 CtrlCategory('Codec', pop_list_by_base_id(ctrls, V4L2_CID_CODEC_BASE)),
-                CtrlCategory('JPEG', pop_list_by_base_id(ctrls, V4L2_CID_JPEG_CLASS_BASE)),
+                CtrlCategory('JPEG',
+                    pop_list_by_base_id(ctrls, V4L2_CID_JPEG_CLASS_BASE) +
+                    pop_list_by_text_ids(ctrls, ['kiyo_pro_ultra_mjpeg_quality'])
+                ),
             ]),
             CtrlPage('Capture', [
                 CtrlCategory('Capture', pop_list_by_text_ids(ctrls, ['pixelformat', 'resolution', 'fps'])),

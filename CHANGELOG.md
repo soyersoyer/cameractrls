@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Kiyo Pro Ultra controls
+
 ## [0.6.10] - 2025-12-11
 
 ### Fixed
