@@ -116,9 +116,43 @@ example:
 
 # cameractrlsd.py
 
-The control restore daemon.
+The control restore daemon loads preset 1 for cameras with a saved
+configuration when it starts and when a camera is connected. It looks up
+devices through `/dev/v4l/by-id/` and `/dev/v4l/by-path/`, so the saved
+configuration is associated with a stable device name rather than
+`/dev/videoN`.
 
-Add it to SystemD/Desktop portal with the GUI/CLI.
+Save preset 1 for the camera in cameractrls first. The preset control
+offers Save 1 and Load 1. The daemon always restores preset 1; saving a
+different preset does not change the startup preset.
+
+The GUI/CLI can install the user systemd service. For a headless setup, you
+can also create `~/.config/systemd/user/cameractrlsd.service` manually,
+replacing the executable path with the absolute path to your checkout:
+
+```ini
+[Unit]
+Description=Camera control restore daemon
+
+[Service]
+Type=simple
+ExecStart=/absolute/path/to/cameractrlsd.py
+
+[Install]
+WantedBy=default.target
+```
+
+Then run:
+
+```shell
+systemctl --user daemon-reload
+systemctl --user enable --now cameractrlsd.service
+journalctl --user -u cameractrlsd.service
+```
+
+Use `systemctl --user disable --now cameractrlsd.service` to stop it.
+The user service runs with that user's camera permissions. Device names
+under `by-path` can change when the camera is moved to another port.
 
 # cameraview.py
 
