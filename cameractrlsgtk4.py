@@ -737,6 +737,7 @@ class CameraCtrlsApp(Gtk.Application):
 
 
 if __name__ == '__main__':
+    GLib.set_prgname('hu.irl.cameractrls')
     app = CameraCtrlsApp()
     app.run()
     app.kill_child_processes()
